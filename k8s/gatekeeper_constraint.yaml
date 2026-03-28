@@ -1,0 +1,120 @@
+# OPA/Gatekeeper Constraint Template: No Privileged Containers
+# Enforces that no container runs in privileged mode
+# Aligned with CIS Kubernetes Benchmark 5.2.1 and NIST CM-7
+---
+apiVersion: templates.gatekeeper.sh/v1
+kind: ConstraintTemplate
+metadata:
+  name: k8snoprivilegedcontainers
+  annotations:
+    description: "Prohibits privileged containers. CIS 5.2.1, NIST CM-7."
+    compliance/nist: "CM-7, AC-6"
+    compliance/cis: "5.2.1"
+spec:
+  crd:
+    spec:
+      names:
+        kind: K8sNoPrivilegedContainers
+  targets:
+    - target: admission.k8s.gatekeeper.sh
+      rego: |
+        package k8snoprivilegedcontainers
+
+        violation[{"msg": msg, "details": {}}] {
+          c := input_containers[_]
+          c.securityContext.privileged
+          msg := sprintf(
+            "Container <%v> in pod <%v> is privileged. Privileged containers are not allowed.",
+            [c.name, input.review.object.metadata.name]
+          )
+        }
+
+        input_containers[c] {
+          c := input.review.object.spec.containers[_]
+        }
+        input_containers[c] {
+          c := input.review.object.spec.initContainers[_]
+        }
+        input_containers[c] {
+          c := input.review.object.spec.ephemeralContainers[_]
+        }
+---
+apiVersion: constraints.gatekeeper.sh/v1beta1
+kind: K8sNoPrivilegedContainers
+metadata:
+  name: no-privileged-containers
+  annotations:
+    compliance/nist: "CM-7, AC-6"
+    compliance/cis: "5.2.1"
+spec:
+  enforcementAction: deny
+  match:
+    kinds:
+      - apiGroups: [""]
+        kinds: ["Pod"]
+    excludedNamespaces:
+      - kube-system
+      - kube-public
+---
+# Constraint: Require Approved Image Registries
+apiVersion: templates.gatekeeper.sh/v1
+kind: ConstraintTemplate
+metadata:
+  name: k8sallowedregistries
+  annotations:
+    description: "Restricts images to approved registries. NIST SA-12, SI-7."
+    compliance/nist: "SA-12, SI-7"
+spec:
+  crd:
+    spec:
+      names:
+        kind: K8sAllowedRegistries
+      validation:
+        openAPIV3Schema:
+          type: object
+          properties:
+            repos:
+              type: array
+              items:
+                type: string
+  targets:
+    - target: admission.k8s.gatekeeper.sh
+      rego: |
+        package k8sallowedregistries
+
+        violation[{"msg": msg}] {
+          container := input_containers[_]
+          satisfied := [good | repo = input.parameters.repos[_]; good = startswith(container.image, repo)]
+          not any(satisfied)
+          msg := sprintf(
+            "Container <%v> uses image <%v> from an unapproved registry.",
+            [container.name, container.image]
+          )
+        }
+
+        input_containers[c] {
+          c := input.review.object.spec.containers[_]
+        }
+        input_containers[c] {
+          c := input.review.object.spec.initContainers[_]
+        }
+---
+apiVersion: constraints.gatekeeper.sh/v1beta1
+kind: K8sAllowedRegistries
+metadata:
+  name: allowed-registries
+  annotations:
+    compliance/nist: "SA-12, SI-7"
+spec:
+  enforcementAction: deny
+  match:
+    kinds:
+      - apiGroups: [""]
+        kinds: ["Pod"]
+    excludedNamespaces:
+      - kube-system
+  parameters:
+    repos:
+      - "registry.defence-platform.internal/"
+      - "602401143452.dkr.ecr.eu-west-2.amazonaws.com/"
+      - "public.ecr.aws/"
